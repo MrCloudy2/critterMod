@@ -91,7 +91,7 @@ public final class Visibility {
 	 */
 	public static boolean onScreen(Entity target) {
 		if (target == null) return false;
-		Camera camera = Minecraft.getInstance().gameRenderer.getMainCamera();
+		Camera camera = Minecraft.getInstance().gameRenderer.mainCamera();
 		if (camera == null) return false;
 		Vec3 eye = camera.position();
 		return target.shouldRender(eye.x, eye.y, eye.z) && inView(target.getBoundingBox());
