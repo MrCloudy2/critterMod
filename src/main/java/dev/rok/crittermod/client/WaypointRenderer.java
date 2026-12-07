@@ -1,8 +1,8 @@
 package dev.rok.crittermod.client;
 
-import com.mojang.blaze3d.pipeline.DepthStencilState;
-import com.mojang.blaze3d.pipeline.RenderPipeline;
-import com.mojang.blaze3d.platform.CompareOp;
+import com.mojang.renderpearl.api.pipeline.CompareOp;
+import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import dev.rok.crittermod.CritterMod;
@@ -13,7 +13,6 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.rendertype.LayeringTransform;
-import net.minecraft.client.renderer.rendertype.OutputTarget;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.rendertype.RenderType;
@@ -67,7 +66,6 @@ public final class WaypointRenderer {
 		CritterMod.MOD_ID + ":lines_through_walls",
 		RenderSetup.builder(LINES_THROUGH_WALLS)
 			.setLayeringTransform(LayeringTransform.VIEW_OFFSET_Z_LAYERING)
-			.setOutputTarget(OutputTarget.ITEM_ENTITY_TARGET)
 			.createRenderSetup());
 
 	private WaypointRenderer() {
@@ -190,7 +188,7 @@ public final class WaypointRenderer {
 			box.getCenter().x - camera.x,
 			box.maxY + LABEL_HEIGHT - camera.y,
 			box.getCenter().z - camera.z);
-		poses.mulPose(client.gameRenderer.mainCamera().rotation());
+		poses.rotate(client.gameRenderer.mainCamera().rotation());
 		poses.scale(LABEL_SCALE, -LABEL_SCALE, LABEL_SCALE);
 
 		float x = -font.width(text) / 2.0f;

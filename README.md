@@ -1,11 +1,11 @@
 # Critter Safari Tracker
 
-A client-side Fabric mod for **Minecraft 26.2** that tracks a party's progress through
+A client-side Fabric mod for **Minecraft 26.3** that tracks a party's progress through
 Hypixel SkyBlock's **Critter Safari**, one run at a time.
 
 ## Installing
 
-1. Install **Fabric Loader 0.19 or newer** for Minecraft **26.2**.
+1. Install **Fabric Loader 0.19 or newer** for Minecraft **26.3**.
 2. Put these in your `mods` folder:
    - this mod's jar
    - [Fabric API](https://modrinth.com/mod/fabric-api)
