@@ -1,5 +1,6 @@
 package dev.rok.crittermod.client;
 
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.CompareOp;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
@@ -59,6 +60,12 @@ public final class WaypointRenderer {
 	private static final RenderPipeline LINES_THROUGH_WALLS = RenderPipelines.register(
 		RenderPipeline.builder(RenderPipelines.LINES_SNIPPET)
 			.withLocation(Identifier.fromNamespaceAndPath(CritterMod.MOD_ID, "pipeline/lines_through_walls"))
+			// The snippet carries the shaders, the vertex format and the topology but no
+			// colour target; vanilla's own lines pipeline adds this exact one on top of it.
+			// Without it the pipeline declares no targets, and the first frame that draws a
+			// waypoint dies on "color attachment count must match pipeline color target
+			// state count" — which is every frame once you walk into a biome with marks.
+			.withColorTargetState(ColorTargetState.DEFAULT)
 			.withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, false))
 			.build());
 
