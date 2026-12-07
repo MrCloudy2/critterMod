@@ -49,6 +49,10 @@ public final class CritterEntities {
 	 * <li>{@code unobstructed} — nothing in the way, but possibly behind you. For things
 	 *     that are counted rather than announced, where a number dropping to zero as you
 	 *     turned round would look like a bug.
+	 * <li>{@code onScreen} — the label is being drawn, whatever is between you and it.
+	 *     For anything announced off the <em>name tag</em>: the tag renders through
+	 *     terrain, so a player looking that way reads it with or without a wall, and
+	 *     demanding a clear line would withhold what they are already looking at.
 	 * </ul>
 	 *
 	 * <p>An earlier version reasoned that name tags render through terrain and so nothing
@@ -56,7 +60,7 @@ public final class CritterEntities {
 	 * which is a much smaller set than the one scanned here.
 	 */
 	public record Sighting(Critter critter, Entity label, Entity mob, boolean sparkling,
-						   boolean visible, boolean unobstructed) {
+						   boolean visible, boolean unobstructed, boolean onScreen) {
 		/** The entity to point at: the mob if there is one, otherwise the label itself. */
 		public Entity body() {
 			return mob != null ? mob : label;
@@ -104,7 +108,7 @@ public final class CritterEntities {
 			// The name identifies a label, not the entity type: most are armour stands
 			// but a Hideyho arrives as a player.
 			String name = entity.hasCustomName()
-				? SafariLocation.strip(entity.getCustomName().getString()) : null;
+				? withoutIcons(SafariLocation.strip(entity.getCustomName().getString())) : null;
 			Critter named = name == null ? null : Critters.byName(name);
 			boolean rare = false;
 
@@ -136,10 +140,32 @@ public final class CritterEntities {
 			Entity body = mob != null ? mob : label;
 			boolean unobstructed = Visibility.hasLineTo(body);
 			boolean visible = unobstructed && Visibility.inView(body.getBoundingBox());
+			// Asked of the label rather than the body, because the label is the thing
+			// being drawn: it is the name tag a reader of this flag announces off.
+			boolean onScreen = Visibility.onScreen(label);
 			result.add(new Sighting(species.get(i), label, mob, sparkling.get(i),
-				visible, unobstructed));
+				visible, unobstructed, onScreen));
 		}
 		return result;
+	}
+
+	/**
+	 * A name tag with Hypixel's leading icons taken off.
+	 *
+	 * <p>A critter's tag is not just its name: it opens with coloured glyphs that
+	 * differ from species to species — {@code ✇✺ SPARKLING Litterbug} — and only
+	 * some of them are the private-use characters {@link SafariLocation#strip} knows
+	 * to remove. The rest were being read as part of the name, which no species and
+	 * no {@code SPARKLING} prefix could then match.
+	 *
+	 * <p>Everything before the first letter goes, and nothing after it: the name
+	 * still has to match a known species exactly, so a label reading "Tepid Shard"
+	 * is no more a Tepid than it was.
+	 */
+	private static String withoutIcons(String name) {
+		int start = 0;
+		while (start < name.length() && !Character.isLetter(name.charAt(start))) start++;
+		return start == 0 ? name : name.substring(start);
 	}
 
 	private static boolean startsWithSparkling(String name) {

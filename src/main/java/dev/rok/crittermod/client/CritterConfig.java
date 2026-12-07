@@ -521,6 +521,17 @@ public class CritterConfig extends Config {
 		@Expose
 		public boolean showOnHud = true;
 
+		@ConfigOption(
+			name = "Total on the progress HUD",
+			desc = "Show what every run so far has earned, under this run's value.\n" +
+				"§7\"§f48.2M coins  ·  57 runs§7\" — the same total the run screen's Stats tab\n" +
+				"§7gives, without opening it.\n" +
+				"§7The run you are in is not counted yet: a run is kept when the next one\n" +
+				"§7starts, and what this one is worth is on the line above.")
+		@ConfigEditorBoolean
+		@Expose
+		public boolean showTotalOnHud = true;
+
 		/**
 		 * Whether the logs have been read for old runs' shards yet. Not a setting — no
 		 * {@code @ConfigOption}, so it never shows in the GUI, the same way the HUD
