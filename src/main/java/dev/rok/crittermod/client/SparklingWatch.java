@@ -18,10 +18,13 @@ import java.util.UUID;
  * the tag turns out to read the same as any other critter, nothing here fires; nothing
  * else depends on it, so a wrong assumption costs a feature rather than breaking a run.
  *
- * <p>It calls out only one the player can see, per {@link Visibility}. That is the whole
- * feature, kept honest: a sparkling across an open cavern is easy to walk past and worth
- * a banner, while one behind twenty blocks of rock is not something this should know
- * about. The earlier version fired on anything loaded.
+ * <p>It calls out only one whose name tag is on the player's screen, per
+ * {@link Visibility#onScreen}. That is the whole feature, kept honest: a sparkling the
+ * game is drawing a name over is one you could read for yourself and walk past anyway,
+ * while one loaded behind you or across the map is not something this should know about.
+ * The earlier version fired on anything loaded; the version after that demanded a clear
+ * line of sight, which was stricter than the game itself — a name tag is drawn through
+ * terrain, so that withheld tags the player was looking straight at.
  */
 public final class SparklingWatch {
 
@@ -34,10 +37,10 @@ public final class SparklingWatch {
 	public static void tick() {
 		for (CritterEntities.Sighting sighting : CritterEntities.all()) {
 			if (!sighting.sparkling()) continue;
-			// Only one you can actually see. Checked before the announced set is touched,
-			// so one spotted through a wall is passed over rather than marked as done and
-			// then never called when you come round the corner to it.
-			if (!sighting.visible()) continue;
+			// Only one whose tag is actually being drawn. Checked before the announced set
+			// is touched, so one that is merely loaded out of view is passed over rather
+			// than marked as done and then never called when you turn to face it.
+			if (!sighting.onScreen()) continue;
 			// Keyed on the label rather than the mob: the label is what named it, and it
 			// is the entity that survives the pairing being ambiguous.
 			if (!announced.add(sighting.label().getUUID())) continue;

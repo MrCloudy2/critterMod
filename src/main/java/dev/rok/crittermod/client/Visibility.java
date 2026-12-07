@@ -37,6 +37,8 @@ import java.util.List;
  * <li>{@link #canSee} — on screen <em>and</em> unobstructed. What SkyHanni's
  *     {@code EntityUtils.canBeSeen} asks, in the same order: the frustum first, since it
  *     is a cheap rejection, then the ray.
+ * <li>{@link #onScreen} — in view and close enough to be drawn, with no ray at all.
+ *     For a thing announced by its <em>name tag</em>, which terrain does not hide.
  * <li>{@link #hasLineTo} — unobstructed only, ignoring which way you are facing.
  *     SkyHanni exposes the same escape hatch as {@code ignoreFrustum}. It is for the
  *     things that are <em>counted</em> rather than announced: a number that fell to zero
@@ -71,6 +73,28 @@ public final class Visibility {
 	 */
 	public static boolean canSee(Entity target) {
 		return target != null && inView(target.getBoundingBox()) && hasLineTo(target);
+	}
+
+	/**
+	 * Whether {@code target}'s name tag would be drawn on the player's screen.
+	 *
+	 * <p>A name tag is not stopped by terrain. Vanilla draws it in see-through mode for
+	 * anything that is not crouching, and an armour stand's renderer puts no distance
+	 * limit on it at all beyond the one deciding whether the stand is drawn — so a label
+	 * the game is rendering is a label the player can read, wall or no wall. For the
+	 * things Hypixel announces with a floating name, then, "is anything in the way" is
+	 * the wrong question: the honest one is whether the tag is on the screen.
+	 *
+	 * <p>Both halves are the game's own tests, so this is on exactly when vanilla would
+	 * be drawing it: {@link Entity#shouldRender} is how entities are culled by distance,
+	 * and the frustum is how they are culled by view.
+	 */
+	public static boolean onScreen(Entity target) {
+		if (target == null) return false;
+		Camera camera = Minecraft.getInstance().gameRenderer.getMainCamera();
+		if (camera == null) return false;
+		Vec3 eye = camera.position();
+		return target.shouldRender(eye.x, eye.y, eye.z) && inView(target.getBoundingBox());
 	}
 
 	/**

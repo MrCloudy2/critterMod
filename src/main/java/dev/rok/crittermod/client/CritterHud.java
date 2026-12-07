@@ -3,6 +3,7 @@ package dev.rok.crittermod.client;
 import dev.rok.crittermod.data.Critter;
 import dev.rok.crittermod.data.Critters;
 import dev.rok.crittermod.data.SafariBiome;
+import dev.rok.crittermod.session.RunHistory;
 import dev.rok.crittermod.session.SafariSession;
 import dev.rok.crittermod.session.SessionManager;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
@@ -25,6 +26,11 @@ public final class CritterHud implements HudElement {
 	private static final int DONE = 0xFF55FF55;
 	/** Gold, as coins are everywhere else in SkyBlock. */
 	private static final int COINS = 0xFFFFD700;
+
+	/** How often the all-time total is re-totted up. */
+	private static final long TOTAL_INTERVAL_MILLIS = 1_000;
+	private static String totalText;
+	private static long totalAt;
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
@@ -93,6 +99,13 @@ public final class CritterHud implements HudElement {
 			panel.pair("Value", BazaarPrices.coinsText(session), LABEL, COINS);
 		}
 
+		// And under that, every run before this one. Asked for by a player who had been
+		// counting runs by hand, not knowing the run screen already held the number.
+		String allRuns = totalText();
+		if (config.profit.enabled && config.profit.showTotalOnHud && allRuns != null) {
+			panel.pair("Total", allRuns, LABEL, COINS);
+		}
+
 		if (config.display.showPerPlayer) {
 			Map<String, Map<SafariBiome, Integer>> perPlayer = session.uniquePerPlayer();
 			if (perPlayer.size() > 1) {
@@ -103,6 +116,27 @@ public final class CritterHud implements HudElement {
 		}
 
 		return panel;
+	}
+
+	/**
+	 * Every kept run's value and how many there are, or null when there is nothing to
+	 * say yet — no prices, no history, or a history of runs that all predate shard
+	 * tracking and so are worth an honest nothing rather than a zero.
+	 *
+	 * <p>Worked out once a second rather than once a frame: it walks every run ever
+	 * kept, and the answer only moves when a run ends or the bazaar is refetched.
+	 */
+	private static String totalText() {
+		if (!BazaarPrices.known()) return null;
+		long now = System.currentTimeMillis();
+		if (now - totalAt >= TOTAL_INTERVAL_MILLIS) {
+			totalAt = now;
+			long coins = BazaarPrices.totalValue(RunHistory.runs());
+			int runs = RunHistory.size();
+			totalText = coins <= 0 ? null : "%s coins  ·  %d run%s".formatted(
+				BazaarPrices.format(coins), runs, runs == 1 ? "" : "s");
+		}
+		return totalText;
 	}
 
 	/** A player's coverage as {@code "Icy 9, Haunted 2"}, busiest biome first. */
