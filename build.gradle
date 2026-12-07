@@ -35,6 +35,11 @@ dependencies {
 	// at runtime, so it is only needed on the compile classpath here.
 	compileOnly("org.jetbrains.kotlin:kotlin-stdlib:2.1.0")
 
+	// The same dependency, as a mod, so `runClient` can start: a player installs
+	// fabric-language-kotlin alongside this mod, and loader refuses to load without it.
+	// Dev-only — nothing here is shipped or nested.
+	runtimeOnly("net.fabricmc:fabric-language-kotlin:1.14.4+kotlin.2.5.0")
+
 	implementation("com.terraformersmc:modmenu:${project.modmenu_version}")
 }
 
