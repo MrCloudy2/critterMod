@@ -36,22 +36,25 @@ import java.util.Set;
 public final class SessionManager {
 
 	private static final int MAX_HISTORY = 20;
-	/** Sidebar can lag a tick or two on island transfer; require a few misses in a row. */
-	private static final int LEAVE_GRACE_TICKS = 40;
-	/**
-	 * Continuously away for this long, and coming back counts as a new run.
-	 *
-	 * <p>Far longer than any blink in the location: the area line is what answers it,
-	 * and a blink means the server named a different area, not that it went quiet.
-	 */
-	private static final int AWAY_TICKS = 100;
-	/**
-	 * A run is never closed while catches are still arriving, whatever the sidebar
-	 * says. Guards against the area lines inside the Safari not matching expectations.
-	 */
-	private static final long RECENT_ACTIVITY_MILLIS = 60_000;
 
-	private static SafariSession current;
+	private static final RunTracker tracker = new RunTracker(SessionManager::selfName,
+		new RunTracker.Listener() {
+			@Override
+			public void opened(String trigger) {
+				resetRunState();
+			}
+
+			@Override
+			public void archived(SafariSession finished) {
+				archive(finished);
+			}
+
+			@Override
+			public void archiveFailed(RuntimeException failed) {
+				CritterMod.LOGGER.warn("Could not file the finished run", failed);
+			}
+		});
+
 	private static SafariSession lastSession;
 	private static final List<SafariSession> history = new ArrayList<>();
 
@@ -61,20 +64,6 @@ public final class SessionManager {
 	private static boolean announcedAllButMacaw;
 	private static boolean announcedAllDone;
 
-	private static int ticksAway;
-	/**
-	 * Set by an island change, cleared by arriving at the Safari.
-	 *
-	 * <p>Turns "you have travelled somewhere" into "the next arrival is a new run",
-	 * which is the part the entry banner used to be solely responsible for.
-	 */
-	private static boolean arrivalStartsRun;
-	/** What opened the live run, and when — reported by {@code /critters debug}. */
-	private static String startedBy = "nothing yet";
-	private static long startedAt;
-	/** When the last critter event landed, used to keep an active run from closing. */
-	private static long lastEventMillis;
-
 	private SessionManager() {
 	}
 
@@ -83,32 +72,9 @@ public final class SessionManager {
 		TrackingMode.setUniqueOnly(ConfigManager.get().display.uniqueOnly);
 		TrackingMode.setCountSpawns(ConfigManager.get().display.countSpawns);
 		updateUnavailable();
-
-		// Being at the Safari — including its entrance — keeps a run open.
-		if (SafariLocation.inSafari()) {
-			// Having been properly away and then being here again is an arrival, whoever
-			// the entry banner named and whether or not it survived the chat filters.
-			// The banner names whoever warped the party in, so a player who is not the
-			// one leading never sees their own name in it and never used to reset.
-			if (ticksAway >= AWAY_TICKS) arrivalStartsRun = true;
-			ticksAway = 0;
-			// Opened here rather than at the first catch, so the panel reads 0/37 on the
-			// way in instead of showing the run before it.
-			if (arrivalStartsRun) {
-				arrivalStartsRun = false;
-				startSession("arrival");
-			}
-			return;
-		}
-
-		ticksAway++;
-
-		// A session can also be opened by a catch arriving, so closing must not depend
-		// on this path having opened it.
-		if (current == null) return;
-		if (System.currentTimeMillis() - lastEventMillis < RECENT_ACTIVITY_MILLIS) return;
-		if (ticksAway < LEAVE_GRACE_TICKS) return;
-		endSession();
+		// Opens a run on arrival — after an island change, or after being properly away —
+		// and closes it once the player has left and gone quiet. See RunTracker.
+		tracker.tick(SafariLocation.inSafari(), System.currentTimeMillis());
 	}
 
 	/**
@@ -119,6 +85,7 @@ public final class SessionManager {
 	 * reportedly common — so it stops being listed as outstanding.
 	 */
 	private static void updateUnavailable() {
+		SafariSession current = tracker.current();
 		if (current == null) {
 			TrackingMode.setUnavailable(Set.of());
 			return;
@@ -139,23 +106,16 @@ public final class SessionManager {
 		CritterEvent event = ChatParser.parse(line, selfName());
 		if (event == null) return;
 
-		// The "entered Critter Safari!" banner usually beats the sidebar update, so
-		// treat it as an explicit run start rather than waiting for the area change.
-		if (event.type() == CritterEvent.Type.ENTERED_SAFARI) {
-			startSession("entry banner");
-			SafariLocation.markEntered();
-			ticksAway = 0;
-			return;
-		}
-
-		// A catch or capsule throw only happens inside the Safari, so it is proof of
-		// presence in its own right. Relying on the entry banner alone would leave
+		// Any of these is proof of being inside — a catch or capsule throw only happens in
+		// the Safari, and the banner is the way in. Relying on the banner alone would leave
 		// the mod blind after joining mid-run or missing that one message.
 		SafariLocation.markEntered();
 
-		if (current == null) startSession("first catch");
-		lastEventMillis = System.currentTimeMillis();
-		current.record(event, lastEventMillis);
+		// The banner usually beats the sidebar update, so it opens a run outright. Either
+		// way this uses up the arrival an island change armed: a catch that beats the first
+		// Safari tick must not have its run filed by that tick.
+		boolean recorded = tracker.onEvent(event, System.currentTimeMillis());
+		if (!recorded) return;
 
 		if (event.isCatch()) {
 			EncounterAlerts.onCatch(event.critter().name());
@@ -171,7 +131,7 @@ public final class SessionManager {
 	private static void announceNewlyCompleteBiomes() {
 		for (SafariBiome biome : SafariBiome.values()) {
 			if (announcedBiomes.contains(biome)) continue;
-			if (!current.biomeComplete(biome)) continue;
+			if (!tracker.current().biomeComplete(biome)) continue;
 			announcedBiomes.add(biome);
 			EncounterAlerts.onBiomeComplete(biome);
 		}
@@ -185,6 +145,7 @@ public final class SessionManager {
 	 * as already announced so it cannot follow it.
 	 */
 	private static void announceRunMilestones() {
+		SafariSession current = tracker.current();
 		if (!announcedAllDone && current.dexComplete()) {
 			announcedAllDone = true;
 			announcedAllButMacaw = true;
@@ -204,25 +165,14 @@ public final class SessionManager {
 	/**
 	 * Opens a run, filing whatever was open before it.
 	 *
-	 * <p>The new run is put in place <em>before</em> the old one is filed, and filing is
-	 * guarded. Written the other way round — file, then replace — anything thrown while
-	 * writing history would leave the finished run still live, and every catch after it
-	 * would land in the wrong run with no way for the player to tell.
-	 *
 	 * @param trigger what opened it, for {@code /critters debug}
 	 */
 	public static void startSession(String trigger) {
-		SafariSession finished = current;
-		current = new SafariSession(selfName(), System.currentTimeMillis());
-		startedBy = trigger;
-		startedAt = System.currentTimeMillis();
-		if (finished != null && !finished.isEmpty()) {
-			try {
-				archive(finished);
-			} catch (RuntimeException failed) {
-				CritterMod.LOGGER.warn("Could not file the finished run", failed);
-			}
-		}
+		tracker.open(trigger, System.currentTimeMillis());
+	}
+
+	/** Everything that belongs to one run and starts over with the next. */
+	private static void resetRunState() {
 		announcedBiomes.clear();
 		announcedAllButMacaw = false;
 		announcedAllDone = false;
@@ -238,17 +188,6 @@ public final class SessionManager {
 		SparklingWatch.reset();
 		HotspotWatch.reset();
 		FloorDrops.reset();
-	}
-
-	private static void endSession() {
-		SafariSession finished = current;
-		current = null;
-		if (finished == null || finished.isEmpty()) return;
-		try {
-			archive(finished);
-		} catch (RuntimeException failed) {
-			CritterMod.LOGGER.warn("Could not file the finished run", failed);
-		}
 	}
 
 	/**
@@ -270,9 +209,7 @@ public final class SessionManager {
 	 * way in rather than at the first catch.
 	 */
 	public static void onWorldChange() {
-		endSession();
-		ticksAway = 0;
-		arrivalStartsRun = true;
+		tracker.onWorldChange();
 	}
 
 	/**
@@ -290,17 +227,19 @@ public final class SessionManager {
 
 	/** What opened the live run — "entry banner", "arrival", "first catch" or a command. */
 	public static String startedBy() {
-		return current == null ? "no run open"
-			: "%s, %ds ago".formatted(startedBy, (System.currentTimeMillis() - startedAt) / 1000);
+		return tracker.current() == null ? "no run open"
+			: "%s, %ds ago".formatted(tracker.startedBy(),
+				(System.currentTimeMillis() - tracker.startedAt()) / 1000);
 	}
 
 	/** The run in progress, or {@code null} outside the Safari. */
 	public static SafariSession current() {
-		return current;
+		return tracker.current();
 	}
 
 	/** The run in progress if there is one, otherwise the most recent finished run. */
 	public static SafariSession currentOrLast() {
+		SafariSession current = tracker.current();
 		return current != null ? current : lastSession;
 	}
 
@@ -314,7 +253,7 @@ public final class SessionManager {
 
 	/** Wipes the active run's tallies without waiting to leave the island. */
 	public static void reset() {
-		current = new SafariSession(selfName(), System.currentTimeMillis());
+		tracker.reset(System.currentTimeMillis());
 	}
 
 	private static String selfName() {

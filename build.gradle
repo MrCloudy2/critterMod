@@ -41,6 +41,19 @@ dependencies {
 	runtimeOnly("net.fabricmc:fabric-language-kotlin:1.14.4+kotlin.2.5.0")
 
 	implementation("com.terraformersmc:modmenu:${project.modmenu_version}")
+
+	// Headless tests for parse/, data/, importer/ and session/ (no game launch needed).
+	testImplementation(platform("org.junit:junit-bom:5.11.4"))
+	testImplementation("org.junit.jupiter:junit-jupiter")
+	testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+test {
+	useJUnitPlatform()
+	testLogging {
+		events "passed", "failed", "skipped"
+		exceptionFormat "full"
+	}
 }
 
 processResources {
