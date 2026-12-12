@@ -26,8 +26,28 @@ import java.util.regex.Pattern;
 public final class ChatParser {
 
 	private static final Pattern SHARD_AMOUNT = Pattern.compile("(\\d[\\d,]*)x\\s+\\S");
-	private static final Pattern LOOT_SHARE_CATCHER =
-		Pattern.compile("from\\s+(\\w{1,16})\\s+(?:catching|finding)\\b");
+	/**
+	 * The quantity in front of a shard: {@code "a Macaw Shard"}, {@code "2x Mantis Shrimp
+	 * Shard"}. Anchored to the word {@code Shard} so a count on something else in the same
+	 * reward — {@code "a Rainbow Feather and 3x Foxtrot Shard"} — is not read as it.
+	 */
+	private static final Pattern SHARD_QUANTITY =
+		Pattern.compile("(?:\\ban?|(\\d[\\d,]*)x)\\s+(?:[A-Z][A-Za-z]*\\s+)+Shards?\\b");
+	/**
+	 * {@code You caught a|an <C> and gained …} and {@code You found Hideyho, and as a
+	 * reward he gave you …}: what was caught, then what it gave.
+	 */
+	private static final Pattern CAPTURE =
+		Pattern.compile("^CAPTURE! You (?:caught|found) (.+?),? and (.+?)!?$");
+	/**
+	 * {@code You received <reward> from <player> catching|finding <C>!}: what you got,
+	 * who caught it, and what they caught. The species and the sparkling flag are read
+	 * from the last clause only — the player's name sits in the middle of the line and
+	 * can contain anything a species name or {@code SPARKLING} can.
+	 */
+	private static final Pattern LOOT_SHARE =
+		Pattern.compile("^LOOT SHARE! You received (.+?) from (\\w{1,16}) (?:catching|finding) (.+?)!?$");
+	private static final Pattern SPARKLING = Pattern.compile("\\bSPARKLING\\b");
 	private static final Pattern ATTEMPT =
 		Pattern.compile("^You threw a Critter Capsule at the (.+)!$");
 	private static final Pattern FAILED =
@@ -85,19 +105,29 @@ public final class ChatParser {
 	 */
 	public static CritterEvent parse(String line, String selfName) {
 		if (line.startsWith("CAPTURE!")) {
+			Matcher capture = CAPTURE.matcher(line);
+			if (capture.matches()) {
+				Critter critter = species(capture.group(1), capture.group(2));
+				if (critter != null) {
+					return new CritterEvent(CritterEvent.Type.OWN_CATCH, critter, null,
+						shardQuantity(capture.group(2)), SPARKLING.matcher(capture.group(1)).find());
+				}
+			}
+			// A wording not seen yet. Your own catch names nobody else, so the roster
+			// lookup over the whole line is still safe here.
 			Critter critter = Critters.findIn(line);
 			if (critter == null) return null;
 			return new CritterEvent(CritterEvent.Type.OWN_CATCH, critter, null,
-				shardAmount(line), line.contains("SPARKLING"));
+				shardAmount(line), SPARKLING.matcher(line).find());
 		}
 
 		if (line.startsWith("LOOT SHARE!")) {
-			Critter critter = Critters.findIn(line);
+			Matcher share = LOOT_SHARE.matcher(line);
+			if (!share.matches()) return null;
+			Critter critter = species(share.group(3), share.group(1));
 			if (critter == null) return null;
-			Matcher catcher = LOOT_SHARE_CATCHER.matcher(line);
-			if (!catcher.find()) return null;
-			return new CritterEvent(CritterEvent.Type.SHARED_CATCH, critter, catcher.group(1),
-				shardAmount(line), line.contains("SPARKLING"));
+			return new CritterEvent(CritterEvent.Type.SHARED_CATCH, critter, share.group(2),
+				shardQuantity(share.group(1)), SPARKLING.matcher(share.group(3)).find());
 		}
 
 		Matcher attempt = ATTEMPT.matcher(line);
@@ -120,6 +150,30 @@ public final class ChatParser {
 		}
 
 		return null;
+	}
+
+	/**
+	 * The species a catch is for: the one the catch clause names, or failing that the
+	 * one whose shard the reward names. Neither clause contains a player's name.
+	 */
+	private static Critter species(String caught, String reward) {
+		Critter critter = Critters.fromClause(caught);
+		return critter != null ? critter : Critters.findIn(reward);
+	}
+
+	/**
+	 * The number of shards a reward clause gives: {@code "a Macaw Shard"} is 1,
+	 * {@code "a Rainbow Feather and 2x Foxtrot Shard"} is 2.
+	 */
+	private static int shardQuantity(String reward) {
+		Matcher matcher = SHARD_QUANTITY.matcher(reward);
+		if (!matcher.find()) return shardAmount(reward);
+		if (matcher.group(1) == null) return 1;
+		try {
+			return Integer.parseInt(matcher.group(1).replace(",", ""));
+		} catch (NumberFormatException e) {
+			return 1;
+		}
 	}
 
 	/**

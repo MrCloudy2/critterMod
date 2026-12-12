@@ -127,6 +127,24 @@ public final class Critters {
 	}
 
 	/**
+	 * Resolves the species a catch clause names — {@code "a Macaw"}, {@code "an Areita"},
+	 * {@code "a SPARKLING Foxtrot"}, {@code "Hideyho"} — by exact name.
+	 *
+	 * <p>Unlike {@link #findIn(String)} this never looks inside other words, so it is
+	 * the one to use on text that sits next to a player's name: {@code Foxtrot42} is a
+	 * username, not a Foxtrot.
+	 *
+	 * @return the species, or {@code null} if the clause is not exactly one species
+	 */
+	public static Critter fromClause(String clause) {
+		if (clause == null) return null;
+		String name = clause.trim()
+			.replaceFirst("^(?:an?|the)\\s+", "")
+			.replaceFirst("^SPARKLING\\s+", "");
+		return BY_NAME.get(name);
+	}
+
+	/**
 	 * Finds the species named somewhere inside a chat line.
 	 *
 	 * <p>Matching by roster lookup rather than by a full-sentence regex means new

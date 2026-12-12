@@ -8,10 +8,15 @@ import dev.rok.crittermod.data.Critters;
 
 import java.io.IOException;
 import java.io.Reader;
-import java.io.Writer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -24,8 +29,14 @@ import java.util.List;
  * still changing, and half of one is not worth keeping.
  *
  * <p>The file is a plain list of {@link RunRecord}, so it can be read, edited or thrown
- * away by hand. An unreadable file costs the history, not the session — it is replaced
- * on the next save rather than being allowed to take the mod down with it.
+ * away by hand. An unreadable file costs the history, not the session: it is copied
+ * aside as {@code crittermod-runs.json.unreadable-<time>} before anything is written over
+ * it, and the mod carries on with an empty history rather than going down with it.
+ *
+ * <p>Saving never writes the real file in place. The list is serialised first, then
+ * written to a sibling temporary file, and only a complete temporary file is moved over
+ * the real one — atomically where the filesystem supports it. A crash, a full disk or a
+ * serialisation error mid-save therefore leaves the previous file as it was.
  */
 public final class RunHistory {
 
@@ -38,6 +49,24 @@ public final class RunHistory {
 
 	private static final List<RunRecord> runs = new ArrayList<>();
 	private static Path file;
+	/**
+	 * Set when the file on disk could not be read and has not yet been copied aside.
+	 * Saving refuses to write over it until it has been, so a bad file is never lost.
+	 */
+	private static boolean unreadableUnpreserved;
+
+	/** How the list becomes text. Swapped by tests to make serialisation fail. */
+	static Serializer serializer = GSON::toJson;
+	/** How the finished temporary file replaces the real one. Swapped by tests. */
+	static Replacer replacer = RunHistory::replace;
+
+	interface Serializer {
+		String toJson(List<RunRecord> runs);
+	}
+
+	interface Replacer {
+		void replace(Path temporary, Path target) throws IOException;
+	}
 
 	/** One species' record across every saved run. */
 	public record SpeciesStat(Critter critter, int total, int runsSeen, int best) {
@@ -54,17 +83,48 @@ public final class RunHistory {
 	public static void load(Path path) {
 		file = path;
 		runs.clear();
+		unreadableUnpreserved = false;
 		if (path == null || !Files.isRegularFile(path)) return;
 
 		try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
 			List<RunRecord> loaded = GSON.fromJson(reader,
 				new TypeToken<List<RunRecord>>() {
 				}.getType());
-			if (loaded != null) runs.addAll(loaded);
+			if (loaded != null) {
+				loaded.removeIf(java.util.Objects::isNull);
+				runs.addAll(loaded);
+			}
 		} catch (IOException | RuntimeException unreadable) {
-			// Left in place rather than deleted: the next save overwrites it, and if
-			// something else is wrong the file is still there to look at.
+			// Kept, not deleted and not overwritten: copied aside now, and if that fails
+			// too, saving stays off until it works, so the file is still there to look at.
 			runs.clear();
+			unreadableUnpreserved = true;
+			preserveUnreadable();
+		}
+	}
+
+	/**
+	 * Copies an unreadable history file aside, next to it.
+	 *
+	 * @return whether the original is now safe to write over
+	 */
+	private static boolean preserveUnreadable() {
+		if (!unreadableUnpreserved) return true;
+		if (!Files.exists(file)) {
+			unreadableUnpreserved = false;
+			return true;
+		}
+		String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+		try {
+			Path aside = file.resolveSibling(file.getFileName() + ".unreadable-" + stamp);
+			for (int n = 2; Files.exists(aside); n++) {
+				aside = file.resolveSibling(file.getFileName() + ".unreadable-" + stamp + "-" + n);
+			}
+			Files.copy(file, aside, StandardCopyOption.COPY_ATTRIBUTES);
+			unreadableUnpreserved = false;
+			return true;
+		} catch (IOException | RuntimeException failed) {
+			return false;
 		}
 	}
 
@@ -151,11 +211,22 @@ public final class RunHistory {
 	 * saved under two start times seconds apart. Half of the shorter run has to be shared
 	 * before they count as the same, because runs come back to back — one starts seconds
 	 * after the last one ended, and anything looser welds two of them together.
+	 *
+	 * <p>A run of a single catch replays as an instant — it starts and ends on that one
+	 * chat line — and an instant shares no time with anything, itself included, so the
+	 * overlap test alone let every re-import add it again. Instants are matched instead
+	 * on what can be compared: two instants are the same run when they are at the same
+	 * time with the same catches, and an instant is part of a run whose window it falls
+	 * inside, since one player's runs never overlap.
 	 */
-	private static RunRecord sameRun(RunRecord record) {
+	static RunRecord sameRun(RunRecord record) {
 		RunRecord best = null;
 		long bestOverlap = 0;
 		for (RunRecord existing : runs) {
+			if (existing.durationMillis() == 0 || record.durationMillis() == 0) {
+				if (best == null && sameInstant(existing, record)) best = existing;
+				continue;
+			}
 			long shared = Math.min(existing.ended, record.ended)
 				- Math.max(existing.started, record.started);
 			if (shared <= 0 || shared <= bestOverlap) continue;
@@ -164,6 +235,18 @@ public final class RunHistory {
 			bestOverlap = shared;
 		}
 		return best;
+	}
+
+	/** {@link #sameRun} for when at least one of the two runs has no duration. */
+	private static boolean sameInstant(RunRecord a, RunRecord b) {
+		if (a.durationMillis() == 0 && b.durationMillis() == 0) {
+			return a.started == b.started
+				&& java.util.Objects.equals(a.own, b.own)
+				&& java.util.Objects.equals(a.shared, b.shared);
+		}
+		RunRecord instant = a.durationMillis() == 0 ? a : b;
+		RunRecord window = instant == a ? b : a;
+		return instant.started >= window.started && instant.started <= window.ended;
 	}
 
 	/** Saved runs that kept a shard breakdown, and so can be priced. */
@@ -235,15 +318,54 @@ public final class RunHistory {
 			.toList();
 	}
 
-	private static void save() {
-		if (file == null) return;
+	/**
+	 * Writes the history out, or leaves the previous file untouched if it cannot.
+	 *
+	 * @return whether the file on disk now holds {@link #runs}
+	 */
+	static boolean save() {
+		if (file == null) return false;
+		// Never write over a file that could not be read until it has been kept.
+		if (!preserveUnreadable()) return false;
+
+		Path temporary = null;
 		try {
-			Files.createDirectories(file.getParent());
-			try (Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
-				GSON.toJson(runs, writer);
+			// Serialised before the disk is touched, so a failure here costs nothing.
+			String json = serializer.toJson(runs);
+			Path dir = file.toAbsolutePath().getParent();
+			Files.createDirectories(dir);
+			temporary = Files.createTempFile(dir, file.getFileName().toString(), ".tmp");
+			try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE,
+				StandardOpenOption.TRUNCATE_EXISTING)) {
+				var buffer = StandardCharsets.UTF_8.encode(json);
+				while (buffer.hasRemaining()) channel.write(buffer);
+				channel.force(true);
 			}
+			replacer.replace(temporary, file);
+			temporary = null;
+			return true;
 		} catch (IOException | RuntimeException failed) {
-			// Losing the history is not worth interrupting a run over.
+			// Losing the history is not worth interrupting a run over, and the last good
+			// file is still in place.
+			return false;
+		} finally {
+			if (temporary != null) {
+				try {
+					Files.deleteIfExists(temporary);
+				} catch (IOException ignored) {
+					// A stray .tmp next to the history is harmless.
+				}
+			}
+		}
+	}
+
+	/** Moves the finished temporary file over the real one, atomically if possible. */
+	private static void replace(Path temporary, Path target) throws IOException {
+		try {
+			Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE,
+				StandardCopyOption.REPLACE_EXISTING);
+		} catch (AtomicMoveNotSupportedException notSupported) {
+			Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
 		}
 	}
 }
