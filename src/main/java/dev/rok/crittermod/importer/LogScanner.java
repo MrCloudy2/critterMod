@@ -36,12 +36,19 @@ public final class LogScanner {
 	/** {@code [19:50:30] [Render thread/INFO]: [CHAT] <message>} */
 	private static final Pattern CHAT_LINE =
 		Pattern.compile("^\\[(\\d{2}):(\\d{2}):(\\d{2})].*?\\[CHAT] (.*)$");
+	/** The time every log line starts with, chat or not — what midnight is read from. */
+	private static final Pattern TIME_PREFIX = Pattern.compile("^\\[(\\d{2}):(\\d{2}):(\\d{2})]");
 	private static final Pattern SETTING_USER = Pattern.compile("Setting user: (\\w{1,16})");
 	/** {@code 2026-08-05-3.log.gz} — the date a rotated log covers. */
 	private static final Pattern LOG_FILE_DATE = Pattern.compile("^(\\d{4})-(\\d{2})-(\\d{2})-\\d+\\.log(?:\\.gz)?$");
 
 	/** A run is considered over after this long with no Critter Safari activity. */
 	private static final long SESSION_GAP_MILLIS = 15 * 60 * 1000L;
+	/**
+	 * A clock that goes back by more than this between two lines has passed midnight.
+	 * Anything smaller — the hour a DST change takes back — is not a new day.
+	 */
+	private static final int ROLLOVER_SECONDS = 12 * 60 * 60;
 
 	private LogScanner() {
 	}
@@ -71,11 +78,24 @@ public final class LogScanner {
 		String player = selfName;
 
 		for (Path file : files) {
-			LocalDate date = dateOf(file);
-			for (String rawLine : readLines(file)) {
+			List<String> lines = readLines(file);
+			// A log carries times of day only. Rotated logs are named for the day they
+			// start; latest.log has only its modification time, the day it ends, so its
+			// first day is that one less however many midnights it passes.
+			LocalDate date = isRotated(file) ? dateOf(file)
+				: dateOf(file).minusDays(midnightsIn(lines));
+			int previousSecond = -1;
+			for (String rawLine : lines) {
 				if (player == null) {
 					Matcher user = SETTING_USER.matcher(rawLine);
 					if (user.find()) player = user.group(1);
+				}
+
+				Matcher time = TIME_PREFIX.matcher(rawLine);
+				if (time.find()) {
+					int second = secondOfDay(time);
+					if (previousSecond - second > ROLLOVER_SECONDS) date = date.plusDays(1);
+					previousSecond = second;
 				}
 
 				Matcher chat = CHAT_LINE.matcher(rawLine);
@@ -124,6 +144,30 @@ public final class LogScanner {
 			return lines;
 		}
 		return lines;
+	}
+
+	/** How many times the clock in a log's lines passes midnight. */
+	private static int midnightsIn(List<String> lines) {
+		int midnights = 0;
+		int previousSecond = -1;
+		for (String rawLine : lines) {
+			Matcher time = TIME_PREFIX.matcher(rawLine);
+			if (!time.find()) continue;
+			int second = secondOfDay(time);
+			if (previousSecond - second > ROLLOVER_SECONDS) midnights++;
+			previousSecond = second;
+		}
+		return midnights;
+	}
+
+	private static int secondOfDay(Matcher time) {
+		return Integer.parseInt(time.group(1)) * 3600
+			+ Integer.parseInt(time.group(2)) * 60
+			+ Integer.parseInt(time.group(3));
+	}
+
+	private static boolean isRotated(Path file) {
+		return LOG_FILE_DATE.matcher(file.getFileName().toString()).matches();
 	}
 
 	/** Rotated logs carry their date in the filename; {@code latest.log} uses its mtime. */
